@@ -1,0 +1,22 @@
+[project]
+name = "snaplab"
+version = "0.1.0"
+description = "Ephemeral one-at-a-time photo blog backend built with Python, Ariadne GraphQL, and Starlette."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "ariadne>=0.26.0",
+    "starlette>=0.40.0",
+    "uvicorn>=0.30.0",
+    "websockets>=12.0",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

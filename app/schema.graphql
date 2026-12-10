@@ -1,0 +1,75 @@
+scalar Upload
+
+enum PhotoStatus {
+  ACTIVE
+  QUEUED
+  ARCHIVED
+}
+
+type Photo {
+  id: ID!
+  url: String
+  filename: String!
+  mimeType: String!
+  sizeBytes: Int!
+  caption: String
+  author: String
+  status: PhotoStatus!
+  ttlSeconds: Int!
+  ttlDays: Float!
+  uploadedAt: String!
+  activatedAt: String
+  expiresAt: String
+  archivedAt: String
+  remainingSeconds: Float!
+}
+
+type FeedState {
+  currentPhoto: Photo
+  queueLength: Int!
+  serverTime: String!
+}
+
+type UploadPhotoPayload {
+  photo: Photo!
+  queuePosition: Int!
+  feed: FeedState!
+}
+
+type DismissPhotoPayload {
+  dismissedId: ID!
+  feed: FeedState!
+}
+
+type Query {
+  """Returns the currently displaying photo for the ephemeral frontend, or null if none is active."""
+  currentPhoto: Photo
+
+  """Returns the current one-at-a-time frontend feed state including active photo, queue count, and server time."""
+  feedState: FeedState!
+
+  """Looks up a persisted photo on the backend by ID."""
+  photo(id: ID!): Photo
+
+  """Lists persisted photos stored on the backend, optionally filtered by status."""
+  photos(status: PhotoStatus, limit: Int = 50, offset: Int = 0): [Photo!]!
+}
+
+type Mutation {
+  """Upload and persist an image on the backend, queuing it for ephemeral one-at-a-time frontend display."""
+  uploadPhoto(
+    file: Upload!
+    caption: String
+    author: String
+    ttlDays: Int
+    ttlSeconds: Int
+  ): UploadPhotoPayload!
+
+  """Archive the currently active frontend photo (keeping it stored on the backend) and promote the next queued photo."""
+  dismissPhoto(id: ID!): DismissPhotoPayload!
+}
+
+type Subscription {
+  """Streams real-time frontend feed updates whenever a photo is uploaded, promoted, dismissed, or finishes its display TTL."""
+  feedUpdated: FeedState!
+}
