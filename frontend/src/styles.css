@@ -337,6 +337,7 @@ body {
 }
 
 .field input[type="text"],
+.field input[type="password"],
 .field input[type="number"] {
   width: 100%;
   padding: 10px 12px;

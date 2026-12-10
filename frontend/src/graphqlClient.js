@@ -60,6 +60,31 @@ const DISMISS_PHOTO_MUTATION = `
   }
 `;
 
+const ADMIN_SESSION_QUERY = `
+  query AdminSession {
+    adminSession {
+      isAuthenticated
+      username
+    }
+  }
+`;
+
+const LOGIN_MUTATION = `
+  mutation Login($username: String!, $password: String!) {
+    login(username: $username, password: $password) {
+      token
+      username
+      expiresAt
+    }
+  }
+`;
+
+const LOGOUT_MUTATION = `
+  mutation Logout {
+    logout
+  }
+`;
+
 const FEED_UPDATED_SUBSCRIPTION = `
   subscription FeedUpdated {
     feedUpdated {
@@ -75,6 +100,7 @@ const FEED_UPDATED_SUBSCRIPTION = `
 async function postGraphQL(query, variables = {}) {
   const response = await fetch("/graphql", {
     method: "POST",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }),
   });
@@ -90,6 +116,21 @@ async function postGraphQL(query, variables = {}) {
 export async function fetchFeedState() {
   const data = await postGraphQL(FEED_STATE_QUERY);
   return data.feedState;
+}
+
+export async function fetchAdminSession() {
+  const data = await postGraphQL(ADMIN_SESSION_QUERY);
+  return data.adminSession;
+}
+
+export async function loginAdmin({ username, password }) {
+  const data = await postGraphQL(LOGIN_MUTATION, { username, password });
+  return data.login;
+}
+
+export async function logoutAdmin() {
+  const data = await postGraphQL(LOGOUT_MUTATION);
+  return data.logout;
 }
 
 export async function uploadPhoto({ file, caption, author, ttlDays }) {
@@ -111,6 +152,7 @@ export async function uploadPhoto({ file, caption, author, ttlDays }) {
 
   const response = await fetch("/graphql", {
     method: "POST",
+    credentials: "same-origin",
     body: formData,
   });
 

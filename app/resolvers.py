@@ -14,6 +14,7 @@ from ariadne import (
 )
 from graphql import GraphQLError, GraphQLSchema
 
+from app.auth import AdminAuthManager
 from app.config import SECONDS_PER_DAY
 from app.image_utils import validate_image_bytes
 from app.store import (
@@ -68,6 +69,20 @@ def _get_store(info: Any) -> EphemeralPhotoStore:
     return info.context["store"]
 
 
+def _get_auth(info: Any) -> AdminAuthManager:
+    return info.context["auth"]
+
+
+def _require_admin(info: Any) -> str:
+    admin_user = info.context.get("admin_user")
+    if not admin_user:
+        raise GraphQLError(
+            "Admin authentication required.",
+            extensions={"code": "UNAUTHORIZED"},
+        )
+    return admin_user
+
+
 query = QueryType()
 mutation = MutationType()
 subscription = SubscriptionType()
@@ -89,8 +104,18 @@ async def resolve_feed_state(_obj: Any, info: Any) -> Dict[str, Any]:
     return serialize_feed_state(snapshot)
 
 
+@query.field("adminSession")
+def resolve_admin_session(_obj: Any, info: Any) -> Dict[str, Any]:
+    admin_user = info.context.get("admin_user")
+    return {
+        "isAuthenticated": bool(admin_user),
+        "username": admin_user,
+    }
+
+
 @query.field("photo")
 async def resolve_photo(_obj: Any, info: Any, id: str) -> Optional[Dict[str, Any]]:
+    _require_admin(info)
     store = _get_store(info)
     record = await store.get_photo(id)
     if record is None:
@@ -106,10 +131,41 @@ async def resolve_photos(
     limit: int = 50,
     offset: int = 0,
 ) -> List[Dict[str, Any]]:
+    _require_admin(info)
     store = _get_store(info)
     records = await store.list_photos(status=status, limit=limit, offset=offset)
     now = utc_now()
     return [serialize_photo(record, now) for record in records]
+
+
+@mutation.field("login")
+def resolve_login(_obj: Any, info: Any, username: str, password: str) -> Dict[str, Any]:
+    auth = _get_auth(info)
+    if not auth.verify_credentials(username, password):
+        raise GraphQLError(
+            "Invalid admin credentials.",
+            extensions={"code": "INVALID_CREDENTIALS"},
+        )
+
+    token, expires_at = auth.create_token(username)
+    request = info.context.get("request")
+    if request is not None and hasattr(request, "state"):
+        request.state.admin_cookie_action = "set"
+        request.state.admin_cookie_token = token
+
+    return {
+        "token": token,
+        "username": username,
+        "expiresAt": expires_at,
+    }
+
+
+@mutation.field("logout")
+def resolve_logout(_obj: Any, info: Any) -> bool:
+    request = info.context.get("request")
+    if request is not None and hasattr(request, "state"):
+        request.state.admin_cookie_action = "clear"
+    return True
 
 
 @mutation.field("uploadPhoto")
@@ -122,6 +178,7 @@ async def resolve_upload_photo(
     ttlDays: Optional[int] = None,
     ttlSeconds: Optional[int] = None,
 ) -> Dict[str, Any]:
+    _require_admin(info)
     store = _get_store(info)
 
     if file is None or not hasattr(file, "read"):
@@ -174,6 +231,7 @@ async def resolve_upload_photo(
 
 @mutation.field("dismissPhoto")
 async def resolve_dismiss_photo(_obj: Any, info: Any, id: str) -> Dict[str, Any]:
+    _require_admin(info)
     store = _get_store(info)
     try:
         snapshot = await store.dismiss_photo(id)

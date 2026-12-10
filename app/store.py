@@ -511,10 +511,16 @@ class EphemeralPhotoStore:
                 self._get_wakeup().set()
             return self._db_list_photos(status, clamped_limit, clamped_offset)
 
-    async def get_media_bytes(self, photo_id: str) -> Optional[Tuple[bytes, str]]:
-        """Read image bytes for an ACTIVE or ARCHIVED photo (QUEUED photos stay hidden)."""
+    async def get_media_bytes(
+        self,
+        photo_id: str,
+        *,
+        include_archived: bool = False,
+    ) -> Optional[Tuple[bytes, str]]:
+        """Read image bytes for an ACTIVE photo, or ARCHIVED photo when authorized."""
         result_path: Optional[Path] = None
         result_mime: Optional[str] = None
+        allowed_statuses = {"ACTIVE", "ARCHIVED"} if include_archived else {"ACTIVE"}
 
         async with self._get_lock():
             now = utc_now()
@@ -525,9 +531,9 @@ class EphemeralPhotoStore:
             if self._active is not None and self._active.id == photo_id:
                 result_path = self._active.file_path
                 result_mime = self._active.mime_type
-            else:
+            elif include_archived:
                 record = self._db_get_photo(photo_id)
-                if record is not None and record.status in {"ACTIVE", "ARCHIVED"}:
+                if record is not None and record.status in allowed_statuses:
                     result_path = record.file_path
                     result_mime = record.mime_type
 

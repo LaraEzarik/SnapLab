@@ -1,5 +1,13 @@
 import { computed, defineComponent, onMounted, onUnmounted, ref } from "vue";
-import { dismissPhoto, fetchFeedState, subscribeToFeed, uploadPhoto } from "./graphqlClient.js";
+import {
+  dismissPhoto,
+  fetchAdminSession,
+  fetchFeedState,
+  loginAdmin,
+  logoutAdmin,
+  subscribeToFeed,
+  uploadPhoto,
+} from "./graphqlClient.js";
 
 export default defineComponent({
   name: "SnaplabApp",
@@ -9,10 +17,22 @@ export default defineComponent({
       queueLength: 0,
       serverTime: null,
     });
+    const adminSession = ref({
+      isAuthenticated: false,
+      username: null,
+    });
     const connectionStatus = ref("connecting");
     const clockOffsetMs = ref(0);
     const nowMs = ref(Date.now());
     const dismissing = ref(false);
+    const banner = ref(null);
+
+    // Login modal state
+    const showLogin = ref(false);
+    const loginUsername = ref("admin");
+    const loginPassword = ref("");
+    const loggingIn = ref(false);
+    const loginError = ref("");
 
     // Upload modal state
     const showUpload = ref(false);
@@ -23,12 +43,13 @@ export default defineComponent({
     const ttlDays = ref(3);
     const uploading = ref(false);
     const isDragOver = ref(false);
-    const banner = ref(null);
     const uploadError = ref("");
 
     let unsubscribeFeed = null;
     let tickTimer = null;
     let safetyRefreshTriggeredForId = null;
+
+    const isAdmin = computed(() => Boolean(adminSession.value.isAuthenticated));
 
     function applyFeedState(nextFeed) {
       if (!nextFeed) return;
@@ -103,9 +124,61 @@ export default defineComponent({
       }
     }
 
+    async function refreshAdminSession() {
+      try {
+        adminSession.value = await fetchAdminSession();
+      } catch {
+        adminSession.value = { isAuthenticated: false, username: null };
+      }
+    }
+
+    function openLoginModal() {
+      loginError.value = "";
+      loginPassword.value = "";
+      showLogin.value = true;
+    }
+
+    function closeLoginModal() {
+      showLogin.value = false;
+      loginPassword.value = "";
+      loginError.value = "";
+    }
+
+    async function submitLogin() {
+      if (loggingIn.value) return;
+      loggingIn.value = true;
+      loginError.value = "";
+      try {
+        const session = await loginAdmin({
+          username: loginUsername.value.trim(),
+          password: loginPassword.value,
+        });
+        adminSession.value = {
+          isAuthenticated: true,
+          username: session.username,
+        };
+        banner.value = { type: "success", text: `Signed in as ${session.username}.` };
+        closeLoginModal();
+      } catch (err) {
+        loginError.value = err.message || "Sign in failed.";
+      } finally {
+        loggingIn.value = false;
+      }
+    }
+
+    async function handleLogout() {
+      try {
+        await logoutAdmin();
+      } finally {
+        adminSession.value = { isAuthenticated: false, username: null };
+        closeUploadModal();
+        banner.value = { type: "success", text: "Signed out." };
+      }
+    }
+
     async function handleDismiss() {
       const photo = currentPhoto.value;
-      if (!photo || dismissing.value) return;
+      if (!photo || dismissing.value || !isAdmin.value) return;
       dismissing.value = true;
       banner.value = null;
       try {
@@ -142,6 +215,7 @@ export default defineComponent({
     }
 
     function openUploadModal() {
+      if (!isAdmin.value) return;
       uploadError.value = "";
       showUpload.value = true;
     }
@@ -156,7 +230,7 @@ export default defineComponent({
     }
 
     async function submitUpload() {
-      if (!selectedFile.value || uploading.value) return;
+      if (!selectedFile.value || uploading.value || !isAdmin.value) return;
       uploading.value = true;
       uploadError.value = "";
       try {
@@ -183,7 +257,7 @@ export default defineComponent({
     }
 
     onMounted(async () => {
-      await refreshFeed();
+      await Promise.all([refreshAdminSession(), refreshFeed()]);
       unsubscribeFeed = subscribeToFeed({
         onData: (nextFeed) => applyFeedState(nextFeed),
         onStatusChange: (status) => {
@@ -194,18 +268,18 @@ export default defineComponent({
       tickTimer = window.setInterval(() => {
         nowMs.value = Date.now();
         const photo = currentPhoto.value;
-          if (
-            photo &&
-            remainingMs.value === 0 &&
-            safetyRefreshTriggeredForId !== photo.id
-          ) {
-            safetyRefreshTriggeredForId = photo.id;
-            window.setTimeout(() => {
-              if (currentPhoto.value?.id === photo.id) {
-                refreshFeed();
-              }
-            }, 350);
-          }
+        if (
+          photo &&
+          remainingMs.value === 0 &&
+          safetyRefreshTriggeredForId !== photo.id
+        ) {
+          safetyRefreshTriggeredForId = photo.id;
+          window.setTimeout(() => {
+            if (currentPhoto.value?.id === photo.id) {
+              refreshFeed();
+            }
+          }, 350);
+        }
       }, 1000);
     });
 
@@ -221,12 +295,19 @@ export default defineComponent({
 
     return {
       feed,
+      isAdmin,
+      adminSession,
       currentPhoto,
       connectionStatus,
       remainingText,
       displayWindowText,
       progressPercent,
       dismissing,
+      showLogin,
+      loginUsername,
+      loginPassword,
+      loggingIn,
+      loginError,
       showUpload,
       selectedFile,
       previewUrl,
@@ -237,6 +318,10 @@ export default defineComponent({
       isDragOver,
       banner,
       uploadError,
+      openLoginModal,
+      closeLoginModal,
+      submitLogin,
+      handleLogout,
       handleDismiss,
       onFileChange,
       onDrop,
@@ -261,8 +346,17 @@ export default defineComponent({
           <span class="pill">
             Queue: {{ feed.queueLength }}
           </span>
-          <button class="btn btn-primary" type="button" @click="openUploadModal">
-            + Upload Photo
+
+          <template v-if="isAdmin">
+            <button class="btn btn-primary" type="button" @click="openUploadModal">
+              + Upload Photo
+            </button>
+            <button class="btn" type="button" @click="handleLogout">
+              Sign Out ({{ adminSession.username }})
+            </button>
+          </template>
+          <button v-else class="btn" type="button" @click="openLoginModal">
+            Admin
           </button>
         </div>
       </header>
@@ -297,6 +391,7 @@ export default defineComponent({
               </div>
 
               <button
+                v-if="isAdmin"
                 class="btn"
                 type="button"
                 :disabled="dismissing"
@@ -310,17 +405,58 @@ export default defineComponent({
           <section v-else key="empty" class="empty-stage">
             <h2>The stage is quiet</h2>
             <p>
-              Photos appear here one at a time for a brief moment before moving off-stage.
-              Upload an image to kick off the stream.
+              Photos appear here one at a time for a brief window before moving off-stage.
             </p>
-            <button class="btn btn-primary" type="button" @click="openUploadModal">
+            <button v-if="isAdmin" class="btn btn-primary" type="button" @click="openUploadModal">
               Upload First Photo
             </button>
           </section>
         </transition>
       </main>
 
-      <div v-if="showUpload" class="modal-backdrop" @click.self="closeUploadModal">
+      <div v-if="showLogin" class="modal-backdrop" @click.self="closeLoginModal">
+        <form class="modal-card" @submit.prevent="submitLogin">
+          <div class="modal-header">
+            <h2>Admin Sign In</h2>
+            <button class="btn" type="button" @click="closeLoginModal">Close</button>
+          </div>
+
+          <div class="field">
+            <label for="admin-username">Username</label>
+            <input
+              id="admin-username"
+              v-model="loginUsername"
+              type="text"
+              autocomplete="username"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="admin-password">Password</label>
+            <input
+              id="admin-password"
+              v-model="loginPassword"
+              type="password"
+              autocomplete="current-password"
+              required
+            />
+          </div>
+
+          <div v-if="loginError" class="toast error">
+            {{ loginError }}
+          </div>
+
+          <div class="modal-actions">
+            <button class="btn" type="button" @click="closeLoginModal">Cancel</button>
+            <button class="btn btn-primary" type="submit" :disabled="loggingIn">
+              {{ loggingIn ? 'Signing in…' : 'Sign In' }}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div v-if="showUpload && isAdmin" class="modal-backdrop" @click.self="closeUploadModal">
         <form class="modal-card" @submit.prevent="submitUpload">
           <div class="modal-header">
             <h2>Share an Ephemeral Photo</h2>

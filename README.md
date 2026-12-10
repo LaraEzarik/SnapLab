@@ -4,7 +4,8 @@ Python GraphQL backend + Vue 3 frontend built with **Ariadne**, **Starlette**, *
 
 ## Features
 
-- **Vue 3 Ephemeral Viewer** (`/`): Displays the single currently active photo with a live server-synced countdown bar, WebSocket subscription updates (`graphql-transport-ws`), drag-and-drop upload modal, and a `Next / Dismiss` button.
+- **Vue 3 Ephemeral Viewer** (`/`): Displays the single currently active photo with a live server-synced countdown badge, WebSocket subscription updates (`graphql-transport-ws`), and admin-only controls (`+ Upload Photo`, `Next / Dismiss`) hidden behind single-admin authentication.
+- **Single Admin Auth**: `Mutation.login` / `Mutation.logout` and `Query.adminSession` issue signed HMAC-SHA256 `HttpOnly` session cookies (and Bearer tokens) protecting `uploadPhoto`, `dismissPhoto`, `photo`, `photos`, and archived `/media/{photo_id}` access.
 - **Schema-first Ariadne GraphQL API** (`/graphql`) with GraphiQL explorer (`GET /graphql`), queries, multipart `Upload` mutations, and WebSocket subscriptions (`graphql-transport-ws`).
 - **Ephemeral one-at-a-time frontend display**: `currentPhoto`, `feedState`, and `feedUpdated` expose only a single `ACTIVE` photo at a time for its display TTL (or until `dismissPhoto` is called), then rotate to the next `QUEUED` photo.
 - **Persistent backend storage**: Uploaded image files and metadata are stored permanently on disk (`data/media`) and in SQLite (`data/snaplab.db`). When a photo finishes displaying on the frontend, it transitions to `ARCHIVED` rather than being deleted, and survives server restarts.
@@ -39,6 +40,10 @@ Endpoints:
 | `SNAPLAB_MAX_TTL_SECONDS` | `2592000` | Optional maximum override in seconds |
 | `SNAPLAB_MAX_UPLOAD_BYTES` | `10485760` | Max upload size in bytes (10 MiB) |
 | `SNAPLAB_MAX_QUEUE_SIZE` | `50` | Max waiting photos in the display queue |
+| `SNAPLAB_ADMIN_USERNAME` | `admin` | Single admin account username |
+| `SNAPLAB_ADMIN_PASSWORD` | `changeme` | Single admin account password (override in production) |
+| `SNAPLAB_AUTH_SECRET` | random per process | HMAC signing secret for persistent admin sessions |
+| `SNAPLAB_ADMIN_SESSION_TTL_SECONDS` | `604800` | Admin session lifetime in seconds (7 days) |
 | `SNAPLAB_CORS_ORIGINS` | `*` | Comma-separated allowed CORS origins |
 | `SNAPLAB_DEBUG` | `false` | Enable Starlette/Ariadne debug mode |
 

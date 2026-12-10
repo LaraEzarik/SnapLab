@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
@@ -43,10 +44,15 @@ class Settings:
     max_queue_size: int = 50
     cors_origins: List[str] = field(default_factory=lambda: ["*"])
     debug: bool = False
+    admin_username: str = "admin"
+    admin_password: str = "changeme"
+    auth_secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    admin_session_ttl_seconds: int = 7 * SECONDS_PER_DAY
 
     @classmethod
     def from_env(cls) -> "Settings":
         media_dir = os.getenv("SNAPLAB_MEDIA_DIR") or os.getenv("SNAPLAB_UPLOAD_DIR") or "data/media"
+        auth_secret = os.getenv("SNAPLAB_AUTH_SECRET") or secrets.token_urlsafe(32)
         return cls(
             media_dir=Path(media_dir),
             database_path=Path(os.getenv("SNAPLAB_DB_PATH", "data/snaplab.db")),
@@ -63,4 +69,10 @@ class Settings:
             max_queue_size=int(os.getenv("SNAPLAB_MAX_QUEUE_SIZE", "50")),
             cors_origins=_parse_origins(os.getenv("SNAPLAB_CORS_ORIGINS", "*")),
             debug=_parse_bool(os.getenv("SNAPLAB_DEBUG", "false")),
+            admin_username=os.getenv("SNAPLAB_ADMIN_USERNAME", "admin"),
+            admin_password=os.getenv("SNAPLAB_ADMIN_PASSWORD", "changeme"),
+            auth_secret=auth_secret,
+            admin_session_ttl_seconds=int(
+                os.getenv("SNAPLAB_ADMIN_SESSION_TTL_SECONDS", str(7 * SECONDS_PER_DAY))
+            ),
         )

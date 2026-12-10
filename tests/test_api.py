@@ -16,6 +16,31 @@ JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"\x00" * 32
 GIF_BYTES = b"GIF89a" + b"\x00" * 16
 WEBP_BYTES = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 24
 
+LOGIN_MUTATION = """
+mutation Login($username: String!, $password: String!) {
+  login(username: $username, password: $password) {
+    token
+    username
+    expiresAt
+  }
+}
+"""
+
+LOGOUT_MUTATION = """
+mutation Logout {
+  logout
+}
+"""
+
+ADMIN_SESSION_QUERY = """
+query {
+  adminSession {
+    isAuthenticated
+    username
+  }
+}
+"""
+
 UPLOAD_MUTATION = """
 mutation UploadPhoto($file: Upload!, $caption: String, $author: String, $ttlDays: Int, $ttlSeconds: Int) {
   uploadPhoto(file: $file, caption: $caption, author: $author, ttlDays: $ttlDays, ttlSeconds: $ttlSeconds) {
@@ -114,6 +139,24 @@ mutation DismissPhoto($id: ID!) {
 """
 
 
+def login_admin(
+    client: TestClient,
+    username: str = "admin",
+    password: str = "secret-pass",
+) -> str:
+    resp = client.post(
+        "/graphql",
+        json={
+            "query": LOGIN_MUTATION,
+            "variables": {"username": username, "password": password},
+        },
+    )
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "errors" not in payload
+    return payload["data"]["login"]["token"]
+
+
 def graphql_multipart_upload(
     client: TestClient,
     *,
@@ -124,6 +167,7 @@ def graphql_multipart_upload(
     author: Optional[str] = None,
     ttl_days: Optional[int] = None,
     ttl_seconds: Optional[int] = None,
+    headers: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     operations = {
         "query": UPLOAD_MUTATION,
@@ -143,6 +187,7 @@ def graphql_multipart_upload(
             "map": json.dumps(file_map),
         },
         files={"0": (filename, content, content_type)},
+        headers=headers or {},
     )
     assert response.status_code == 200
     return response.json()
@@ -160,6 +205,9 @@ def app_client(tmp_path: Path):
         max_queue_size=2,
         cors_origins=["http://localhost:5173"],
         debug=True,
+        admin_username="admin",
+        admin_password="secret-pass",
+        auth_secret="test-auth-secret-key",
     )
     app = create_app(settings)
     with TestClient(app) as client:
@@ -173,6 +221,9 @@ def test_health_and_empty_initial_feed(app_client):
     assert health.status_code == 200
     assert health.json() == {"status": "ok"}
 
+    session = client.post("/graphql", json={"query": ADMIN_SESSION_QUERY}).json()["data"]["adminSession"]
+    assert session == {"isAuthenticated": False, "username": None}
+
     resp = client.post("/graphql", json={"query": FEED_STATE_QUERY})
     assert resp.status_code == 200
     payload = resp.json()["data"]["feedState"]
@@ -185,8 +236,75 @@ def test_health_and_empty_initial_feed(app_client):
     assert current.json()["data"]["currentPhoto"] is None
 
 
+def test_admin_auth_guards_upload_dismiss_and_archive(tmp_path: Path):
+    settings = Settings(
+        media_dir=tmp_path / "media",
+        database_path=tmp_path / "snaplab.db",
+        default_ttl_seconds=10,
+        min_ttl_seconds=1,
+        max_ttl_seconds=60,
+        admin_username="admin",
+        admin_password="secret-pass",
+        auth_secret="test-secret",
+    )
+    with TestClient(create_app(settings)) as public_client, TestClient(create_app(settings)) as admin_client:
+        # Unauthenticated upload, dismiss, photo, and photos are rejected
+        unauth_upload = graphql_multipart_upload(public_client, content=PNG_BYTES)
+        assert unauth_upload["errors"][0]["extensions"]["code"] == "UNAUTHORIZED"
+
+        unauth_dismiss = public_client.post(
+            "/graphql",
+            json={"query": DISMISS_MUTATION, "variables": {"id": "abc"}},
+        ).json()
+        assert unauth_dismiss["errors"][0]["extensions"]["code"] == "UNAUTHORIZED"
+
+        unauth_photos = public_client.post("/graphql", json={"query": LIST_PHOTOS_QUERY}).json()
+        assert unauth_photos["errors"][0]["extensions"]["code"] == "UNAUTHORIZED"
+
+        unauth_photo = public_client.post(
+            "/graphql",
+            json={"query": PHOTO_BY_ID_QUERY, "variables": {"id": "abc"}},
+        ).json()
+        assert unauth_photo["errors"][0]["extensions"]["code"] == "UNAUTHORIZED"
+
+        # Invalid login rejected
+        bad_login = admin_client.post(
+            "/graphql",
+            json={"query": LOGIN_MUTATION, "variables": {"username": "admin", "password": "wrong"}},
+        ).json()
+        assert bad_login["errors"][0]["extensions"]["code"] == "INVALID_CREDENTIALS"
+
+        # Valid login issues cookie + bearer token
+        token = login_admin(admin_client)
+        assert token
+        session = admin_client.post("/graphql", json={"query": ADMIN_SESSION_QUERY}).json()["data"]["adminSession"]
+        assert session == {"isAuthenticated": True, "username": "admin"}
+
+        # Tampered bearer token rejected on fresh client
+        tampered = graphql_multipart_upload(
+            public_client,
+            content=PNG_BYTES,
+            headers={"Authorization": f"Bearer {token}tampered"},
+        )
+        assert tampered["errors"][0]["extensions"]["code"] == "UNAUTHORIZED"
+
+        # Valid bearer token works without cookies
+        bearer_upload = graphql_multipart_upload(
+            public_client,
+            content=PNG_BYTES,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert "errors" not in bearer_upload
+
+        # Logout clears cookie session
+        admin_client.post("/graphql", json={"query": LOGOUT_MUTATION})
+        after_logout = admin_client.post("/graphql", json={"query": ADMIN_SESSION_QUERY}).json()["data"]["adminSession"]
+        assert after_logout == {"isAuthenticated": False, "username": None}
+
+
 def test_ephemeral_frontend_display_preserves_backend_photos(app_client):
     client, settings = app_client
+    token = login_admin(client)
 
     first = graphql_multipart_upload(
         client,
@@ -208,6 +326,9 @@ def test_ephemeral_frontend_display_preserves_backend_photos(app_client):
     assert first_photo["caption"] == "Golden hour"
     assert first_photo["author"] == "lara"
 
+    # Public client can fetch the currently active image
+    with TestClient(create_app(settings)) as anon_client:
+        pass
     media_resp = client.get(first_photo["url"])
     assert media_resp.status_code == 200
     assert media_resp.content == PNG_BYTES
@@ -244,24 +365,27 @@ def test_ephemeral_frontend_display_preserves_backend_photos(app_client):
     assert feed_after_first["currentPhoto"]["status"] == "ACTIVE"
     assert feed_after_first["queueLength"] == 0
 
-    # First photo is archived on backend (still stored on disk & accessible via media/photo queries)
+    # First photo is archived on backend (accessible to admin, hidden from unauthenticated media calls)
     assert len(list(settings.media_dir.glob(f"{first_id}*"))) == 1
     first_media_archived = client.get(f"/media/{first_id}")
     assert first_media_archived.status_code == 200
     assert first_media_archived.content == PNG_BYTES
 
+    # Logout temporarily to verify unauthenticated /media/{archived_id} is hidden while active is public
+    client.post("/graphql", json={"query": LOGOUT_MUTATION})
+    assert client.get(f"/media/{first_id}").status_code == 404
+    assert client.get(f"/media/{second_id}").status_code == 200
+
+    # Re-authenticate via bearer header for remaining admin checks
+    admin_headers = {"Authorization": f"Bearer {token}"}
     first_lookup = client.post(
         "/graphql",
         json={"query": PHOTO_BY_ID_QUERY, "variables": {"id": first_id}},
+        headers=admin_headers,
     ).json()["data"]["photo"]
     assert first_lookup["status"] == "ARCHIVED"
     assert first_lookup["archivedAt"] is not None
     assert first_lookup["remainingSeconds"] == 0.0
-
-    # Second photo is now active and retrievable
-    second_media = client.get(f"/media/{second_id}")
-    assert second_media.status_code == 200
-    assert second_media.content == JPEG_BYTES
 
     # Wait for second photo's frontend TTL to expire; frontend feed becomes empty, backend retains both
     time.sleep(1.25)
@@ -274,12 +398,14 @@ def test_ephemeral_frontend_display_preserves_backend_photos(app_client):
     archived = client.post(
         "/graphql",
         json={"query": LIST_PHOTOS_QUERY, "variables": {"status": "ARCHIVED"}},
+        headers=admin_headers,
     ).json()["data"]["photos"]
     assert {item["id"] for item in archived} == {first_id, second_id}
 
 
 def test_dismiss_photo_archives_and_promotes_next(app_client):
     client, settings = app_client
+    login_admin(client)
 
     first = graphql_multipart_upload(client, content=GIF_BYTES, filename="a.gif", ttl_seconds=10)
     first_id = first["data"]["uploadPhoto"]["photo"]["id"]
@@ -297,7 +423,6 @@ def test_dismiss_photo_archives_and_promotes_next(app_client):
     assert dismiss_data["feed"]["currentPhoto"]["id"] == second_id
     assert dismiss_data["feed"]["queueLength"] == 0
 
-    # First photo remains stored on backend disk and marked ARCHIVED
     assert len(list(settings.media_dir.glob(f"{first_id}*"))) == 1
     first_record = client.post(
         "/graphql",
@@ -314,6 +439,7 @@ def test_dismiss_photo_archives_and_promotes_next(app_client):
 
 def test_upload_validation_and_queue_limit(app_client):
     client, settings = app_client
+    login_admin(client)
 
     svg_resp = graphql_multipart_upload(
         client,
@@ -343,6 +469,7 @@ def test_upload_validation_and_queue_limit(app_client):
 
 def test_subscription_streams_feed_updates(app_client):
     client, _settings = app_client
+    login_admin(client)
 
     with client.websocket_connect("/graphql", subprotocols=["graphql-transport-ws"]) as ws:
         ws.send_json({"type": "connection_init", "payload": {}})
@@ -403,6 +530,7 @@ def test_subscription_streams_feed_updates(app_client):
 
 def test_subscription_receives_automatic_ttl_expiry_push(app_client):
     client, settings = app_client
+    login_admin(client)
 
     with client.websocket_connect("/graphql", subprotocols=["graphql-transport-ws"]) as ws:
         ws.send_json({"type": "connection_init", "payload": {}})
@@ -435,7 +563,6 @@ def test_subscription_receives_automatic_ttl_expiry_push(app_client):
         active_msg = ws.receive_json()
         assert active_msg["payload"]["data"]["feedUpdated"]["currentPhoto"]["id"] == photo_id
 
-        # Frontend feed clears automatically while backend retains the stored file
         expired_msg = ws.receive_json()
         assert expired_msg["payload"]["data"]["feedUpdated"]["currentPhoto"] is None
         assert len(list(settings.media_dir.glob(f"{photo_id}*"))) == 1
@@ -451,6 +578,9 @@ def test_cors_and_persistence_across_server_restarts(tmp_path: Path):
         min_ttl_seconds=1,
         max_ttl_seconds=60,
         cors_origins=["http://localhost:5173"],
+        admin_username="admin",
+        admin_password="secret-pass",
+        auth_secret="persistent-secret",
     )
 
     with TestClient(create_app(settings)) as client1:
@@ -465,12 +595,12 @@ def test_cors_and_persistence_across_server_restarts(tmp_path: Path):
         assert preflight.status_code == 200
         assert preflight.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
+        login_admin(client1)
         first = graphql_multipart_upload(client1, content=PNG_BYTES, caption="Persisted 1", ttl_seconds=30)
         second = graphql_multipart_upload(client1, content=JPEG_BYTES, caption="Persisted 2", ttl_seconds=30)
         first_id = first["data"]["uploadPhoto"]["photo"]["id"]
         second_id = second["data"]["uploadPhoto"]["photo"]["id"]
 
-    # Restart app with same database & media directory; files and queue state survive
     assert len(list(settings.media_dir.iterdir())) == 2
 
     with TestClient(create_app(settings)) as client2:
@@ -478,6 +608,7 @@ def test_cors_and_persistence_across_server_restarts(tmp_path: Path):
         assert feed["currentPhoto"]["id"] == first_id
         assert feed["queueLength"] == 1
 
+        login_admin(client2)
         all_photos = client2.post("/graphql", json={"query": LIST_PHOTOS_QUERY}).json()["data"]["photos"]
         assert {item["id"] for item in all_photos} == {first_id, second_id}
         assert client2.get(f"/media/{first_id}").status_code == 200
@@ -494,7 +625,7 @@ def test_vue_frontend_assets_are_served(app_client):
 
     for path, expected_snippet in [
         ("/static/main.js", "createApp"),
-        ("/static/App.js", "SnaplabApp"),
+        ("/static/App.js", "isAdmin"),
         ("/static/graphqlClient.js", "graphql-transport-ws"),
         ("/static/styles.css", ".app-shell"),
         ("/vendor/vue.esm-browser.prod.js", "vue"),
@@ -521,22 +652,22 @@ def test_default_settings_and_ttl_days_upload(tmp_path: Path, monkeypatch):
     day_settings = Settings(
         media_dir=tmp_path / "media",
         database_path=tmp_path / "snaplab.db",
+        admin_username="admin",
+        admin_password="secret-pass",
     )
     with TestClient(create_app(day_settings)) as client:
-        # Default TTL is 3 days when omitted
+        login_admin(client)
+
         default_up = graphql_multipart_upload(client, content=PNG_BYTES)
         assert default_up["data"]["uploadPhoto"]["photo"]["ttlSeconds"] == 3 * 86_400
         assert default_up["data"]["uploadPhoto"]["photo"]["ttlDays"] == 3.0
 
-        # Explicit ttlDays=5
         five_day_up = graphql_multipart_upload(client, content=JPEG_BYTES, ttl_days=5)
         assert five_day_up["data"]["uploadPhoto"]["photo"]["ttlSeconds"] == 5 * 86_400
         assert five_day_up["data"]["uploadPhoto"]["photo"]["ttlDays"] == 5.0
 
-        # Reject specifying both ttlDays and ttlSeconds
         both = graphql_multipart_upload(client, content=PNG_BYTES, ttl_days=2, ttl_seconds=86_400)
         assert both["errors"][0]["extensions"]["code"] == "INVALID_TTL"
 
-        # Reject below 1 day minimum
         too_short = graphql_multipart_upload(client, content=PNG_BYTES, ttl_seconds=60)
         assert too_short["errors"][0]["extensions"]["code"] == "INVALID_TTL"

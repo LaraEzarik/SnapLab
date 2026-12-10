@@ -30,6 +30,17 @@ type FeedState {
   serverTime: String!
 }
 
+type AdminSession {
+  isAuthenticated: Boolean!
+  username: String
+}
+
+type LoginPayload {
+  token: String!
+  username: String!
+  expiresAt: String!
+}
+
 type UploadPhotoPayload {
   photo: Photo!
   queuePosition: Int!
@@ -48,15 +59,24 @@ type Query {
   """Returns the current one-at-a-time frontend feed state including active photo, queue count, and server time."""
   feedState: FeedState!
 
-  """Looks up a persisted photo on the backend by ID."""
+  """Returns whether the current caller is authenticated as the admin user."""
+  adminSession: AdminSession!
+
+  """Looks up a persisted photo on the backend by ID (admin only)."""
   photo(id: ID!): Photo
 
-  """Lists persisted photos stored on the backend, optionally filtered by status."""
+  """Lists persisted photos stored on the backend, optionally filtered by status (admin only)."""
   photos(status: PhotoStatus, limit: Int = 50, offset: Int = 0): [Photo!]!
 }
 
 type Mutation {
-  """Upload and persist an image on the backend, queuing it for ephemeral one-at-a-time frontend display."""
+  """Authenticate as the single admin user to unlock uploads and moderation."""
+  login(username: String!, password: String!): LoginPayload!
+
+  """Clear the admin session cookie."""
+  logout: Boolean!
+
+  """Upload and persist an image on the backend, queuing it for ephemeral one-at-a-time frontend display (admin only)."""
   uploadPhoto(
     file: Upload!
     caption: String
@@ -65,7 +85,7 @@ type Mutation {
     ttlSeconds: Int
   ): UploadPhotoPayload!
 
-  """Archive the currently active frontend photo (keeping it stored on the backend) and promote the next queued photo."""
+  """Archive the currently active frontend photo (keeping it stored on the backend) and promote the next queued photo (admin only)."""
   dismissPhoto(id: ID!): DismissPhotoPayload!
 }
 
