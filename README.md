@@ -4,7 +4,7 @@ Python GraphQL backend + Vue 3 frontend built with **Ariadne**, **Starlette**, *
 
 ## Features
 
-- **Vue 3 Ephemeral Viewer** (`/`): Displays the single currently active photo with a live server-synced countdown badge, WebSocket subscription updates (`graphql-transport-ws`), and admin-only controls (`+ Upload Photo`, `Next / Dismiss`) hidden behind single-admin authentication.
+- **Vue 3 Ephemeral Viewer** (`/`): Displays the single currently active photo with a live server-synced countdown badge, WebSocket subscription updates (`graphql-transport-ws`), and admin-only controls (`+ Upload Photo`, `Next / Dismiss`) hidden behind single-admin authentication (accessed via `/admin` or `/admin/login`).
 - **Single Admin Auth**: `Mutation.login` / `Mutation.logout` and `Query.adminSession` issue signed HMAC-SHA256 `HttpOnly` session cookies (and Bearer tokens) protecting `uploadPhoto`, `dismissPhoto`, `photo`, `photos`, and archived `/media/{photo_id}` access.
 - **Schema-first Ariadne GraphQL API** (`/graphql`) with GraphiQL explorer (`GET /graphql`), queries, multipart `Upload` mutations, and WebSocket subscriptions (`graphql-transport-ws`).
 - **Ephemeral one-at-a-time frontend display**: `currentPhoto`, `feedState`, and `feedUpdated` expose only a single `ACTIVE` photo at a time for its display TTL (or until `dismissPhoto` is called), then rotate to the next `QUEUED` photo.
@@ -20,6 +20,7 @@ Python GraphQL backend + Vue 3 frontend built with **Ariadne**, **Starlette**, *
 
 Endpoints:
 - `GET /` — Vue 3 Ephemeral Photo Stream Frontend
+- `GET /admin`, `GET /admin/login` — Admin Sign-In URL for the Frontend
 - `GET /health` — Health check (`{"status": "ok"}`)
 - `GET /graphql` — GraphiQL Explorer
 - `POST /graphql` — GraphQL queries & multipart file upload mutations

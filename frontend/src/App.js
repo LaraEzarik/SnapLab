@@ -9,6 +9,13 @@ import {
   uploadPhoto,
 } from "./graphqlClient.js";
 
+const ADMIN_LOGIN_PATHS = new Set(["/admin", "/admin/login"]);
+
+function isAdminLoginPath(pathname = window.location.pathname) {
+  const normalized = pathname.replace(/\/+$/, "") || "/";
+  return ADMIN_LOGIN_PATHS.has(normalized);
+}
+
 export default defineComponent({
   name: "SnaplabApp",
   setup() {
@@ -27,8 +34,9 @@ export default defineComponent({
     const dismissing = ref(false);
     const banner = ref(null);
 
-    // Login modal state
-    const showLogin = ref(false);
+    // Admin login route state (/admin, /admin/login)
+    const isAdminRoute = ref(isAdminLoginPath());
+    const authChecked = ref(false);
     const loginUsername = ref("admin");
     const loginPassword = ref("");
     const loggingIn = ref(false);
@@ -129,19 +137,32 @@ export default defineComponent({
         adminSession.value = await fetchAdminSession();
       } catch {
         adminSession.value = { isAuthenticated: false, username: null };
+      } finally {
+        authChecked.value = true;
       }
     }
 
-    function openLoginModal() {
-      loginError.value = "";
+    function navigateToHome(replace = false) {
       loginPassword.value = "";
-      showLogin.value = true;
+      loginError.value = "";
+      isAdminRoute.value = false;
+      if (window.location.pathname !== "/") {
+        if (replace) {
+          window.history.replaceState({}, "", "/");
+        } else {
+          window.history.pushState({}, "", "/");
+        }
+      }
     }
 
-    function closeLoginModal() {
-      showLogin.value = false;
-      loginPassword.value = "";
-      loginError.value = "";
+    function onPopState() {
+      isAdminRoute.value = isAdminLoginPath();
+      if (!isAdminRoute.value) {
+        loginPassword.value = "";
+        loginError.value = "";
+      } else if (isAdmin.value) {
+        navigateToHome(true);
+      }
     }
 
     async function submitLogin() {
@@ -158,7 +179,7 @@ export default defineComponent({
           username: session.username,
         };
         banner.value = { type: "success", text: `Signed in as ${session.username}.` };
-        closeLoginModal();
+        navigateToHome(true);
       } catch (err) {
         loginError.value = err.message || "Sign in failed.";
       } finally {
@@ -257,7 +278,11 @@ export default defineComponent({
     }
 
     onMounted(async () => {
+      window.addEventListener("popstate", onPopState);
       await Promise.all([refreshAdminSession(), refreshFeed()]);
+      if (isAdminRoute.value && isAdmin.value) {
+        navigateToHome(true);
+      }
       unsubscribeFeed = subscribeToFeed({
         onData: (nextFeed) => applyFeedState(nextFeed),
         onStatusChange: (status) => {
@@ -284,6 +309,7 @@ export default defineComponent({
     });
 
     onUnmounted(() => {
+      window.removeEventListener("popstate", onPopState);
       unsubscribeFeed?.();
       if (tickTimer !== null) {
         window.clearInterval(tickTimer);
@@ -303,7 +329,8 @@ export default defineComponent({
       displayWindowText,
       progressPercent,
       dismissing,
-      showLogin,
+      isAdminRoute,
+      authChecked,
       loginUsername,
       loginPassword,
       loggingIn,
@@ -318,8 +345,7 @@ export default defineComponent({
       isDragOver,
       banner,
       uploadError,
-      openLoginModal,
-      closeLoginModal,
+      navigateToHome,
       submitLogin,
       handleLogout,
       handleDismiss,
@@ -355,9 +381,6 @@ export default defineComponent({
               Sign Out ({{ adminSession.username }})
             </button>
           </template>
-          <button v-else class="btn" type="button" @click="openLoginModal">
-            Admin
-          </button>
         </div>
       </header>
 
@@ -366,7 +389,48 @@ export default defineComponent({
       </div>
 
       <main class="stage">
-        <transition name="fade" mode="out-in">
+        <template v-if="isAdminRoute && !isAdmin">
+          <form v-if="authChecked" class="modal-card" @submit.prevent="submitLogin">
+            <div class="modal-header">
+              <h2>Admin Sign In</h2>
+            </div>
+
+            <div class="field">
+              <label for="admin-username">Username</label>
+              <input
+                id="admin-username"
+                v-model="loginUsername"
+                type="text"
+                autocomplete="username"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="admin-password">Password</label>
+              <input
+                id="admin-password"
+                v-model="loginPassword"
+                type="password"
+                autocomplete="current-password"
+                required
+              />
+            </div>
+
+            <div v-if="loginError" class="toast error">
+              {{ loginError }}
+            </div>
+
+            <div class="modal-actions">
+              <button class="btn" type="button" @click="navigateToHome(false)">Back to Stage</button>
+              <button class="btn btn-primary" type="submit" :disabled="loggingIn">
+                {{ loggingIn ? 'Signing in…' : 'Sign In' }}
+              </button>
+            </div>
+          </form>
+        </template>
+
+        <transition v-else name="fade" mode="out-in">
           <article v-if="currentPhoto" :key="currentPhoto.id" class="photo-card">
             <div class="photo-frame">
               <img
@@ -413,48 +477,6 @@ export default defineComponent({
           </section>
         </transition>
       </main>
-
-      <div v-if="showLogin" class="modal-backdrop" @click.self="closeLoginModal">
-        <form class="modal-card" @submit.prevent="submitLogin">
-          <div class="modal-header">
-            <h2>Admin Sign In</h2>
-            <button class="btn" type="button" @click="closeLoginModal">Close</button>
-          </div>
-
-          <div class="field">
-            <label for="admin-username">Username</label>
-            <input
-              id="admin-username"
-              v-model="loginUsername"
-              type="text"
-              autocomplete="username"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label for="admin-password">Password</label>
-            <input
-              id="admin-password"
-              v-model="loginPassword"
-              type="password"
-              autocomplete="current-password"
-              required
-            />
-          </div>
-
-          <div v-if="loginError" class="toast error">
-            {{ loginError }}
-          </div>
-
-          <div class="modal-actions">
-            <button class="btn" type="button" @click="closeLoginModal">Cancel</button>
-            <button class="btn btn-primary" type="submit" :disabled="loggingIn">
-              {{ loggingIn ? 'Signing in…' : 'Sign In' }}
-            </button>
-          </div>
-        </form>
-      </div>
 
       <div v-if="showUpload && isAdmin" class="modal-backdrop" @click.self="closeUploadModal">
         <form class="modal-card" @submit.prevent="submitUpload">

@@ -617,15 +617,17 @@ def test_cors_and_persistence_across_server_restarts(tmp_path: Path):
 def test_vue_frontend_assets_are_served(app_client):
     client, _settings = app_client
 
-    index = client.get("/")
-    assert index.status_code == 200
-    assert "text/html" in index.headers["content-type"]
-    assert "/static/main.js" in index.text
-    assert "/vendor/vue.esm-browser.prod.js" in index.text
+    for route_path in ["/", "/admin", "/admin/login"]:
+        index = client.get(route_path)
+        assert index.status_code == 200
+        assert "text/html" in index.headers["content-type"]
+        assert "/static/main.js" in index.text
+        assert "/vendor/vue.esm-browser.prod.js" in index.text
 
     for path, expected_snippet in [
         ("/static/main.js", "createApp"),
         ("/static/App.js", "isAdmin"),
+        ("/static/App.js", '"/admin/login"'),
         ("/static/graphqlClient.js", "graphql-transport-ws"),
         ("/static/styles.css", ".app-shell"),
         ("/vendor/vue.esm-browser.prod.js", "vue"),
@@ -633,6 +635,9 @@ def test_vue_frontend_assets_are_served(app_client):
         resp = client.get(path)
         assert resp.status_code == 200
         assert expected_snippet in resp.text
+
+    app_js = client.get("/static/App.js").text
+    assert "openLoginModal" not in app_js
 
 
 def test_default_settings_and_ttl_days_upload(tmp_path: Path, monkeypatch):

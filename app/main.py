@@ -98,6 +98,8 @@ def create_app(settings: Optional[Settings] = None) -> Starlette:
 
     routes = [
         Route("/", index_endpoint, methods=["GET"]),
+        Route("/admin", index_endpoint, methods=["GET"]),
+        Route("/admin/login", index_endpoint, methods=["GET"]),
         Route("/health", health_endpoint, methods=["GET"]),
         Route("/media/{photo_id}", media_endpoint, methods=["GET"]),
         Route("/graphql", graphql_http_endpoint, methods=["GET", "POST"]),
